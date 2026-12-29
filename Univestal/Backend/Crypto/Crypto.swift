@@ -15,7 +15,6 @@ class Crypto: ObservableObject { // Fetching Coin data
     @Published var coins: [Coin] = []
     @Published var detailedCoins: [Coin] = []
     var cancellables = Set<AnyCancellable>()
-    private let apiKey = Config.cryptoKey
     private let client = APIClient.shared
 
     private init() { } // Make init private for singleton

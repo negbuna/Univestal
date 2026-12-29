@@ -1,61 +1,43 @@
 import SwiftUI
-import Combine
 
-enum AuthFlow {
-    case welcome
-    case signup
-    case login
-    case complete
-}
+enum AuthFlow { case welcome, signup, login }
 
 @MainActor
-class AuthenticationViewModel: ObservableObject {
-    @Published private(set) var authState: AuthState = .unauthenticated
+final class AuthenticationViewModel: ObservableObject {
     @Published var currentFlow: AuthFlow = .welcome
-    @Published var showError = false
-    @Published var errorMessage = ""
-    
-    private var authService: AuthenticationService
-    private var sessionManager: SessionManager
-    
-    init(authService: AuthenticationService, sessionManager: SessionManager) {
-        self.authService = authService
-        self.sessionManager = sessionManager
-    }
-    
-    func navigateTo(_ flow: AuthFlow) {
+    @Published private(set) var busy = false
+    @Published var errorMessage: String?
+    private let service: AuthenticationService
+
+    init(service: AuthenticationService) { self.service = service }
+
+    func navigate(to flow: AuthFlow) {
+        guard !busy else { return }
+        errorMessage = nil
         currentFlow = flow
     }
-    
-    func handleLogin(username: String, password: String) async {
+
+    func submit(_ input: Registration) async {
+        guard !busy, currentFlow != .welcome else { return }
+        busy = true
+        errorMessage = nil
+        defer { busy = false }
         do {
-            let user = try await authService.signIn(username: username, password: password)
-            sessionManager.saveSession(user: user)
-            authState = .authenticated
-            currentFlow = .complete
+            let user: User
+            if currentFlow == .signup {
+                guard input.isValid else { throw AuthError.invalidInput }
+                user = try await service.signUp(username: input.name, password: input.password)
+            } else {
+                user = try await service.signIn(username: input.username, password: input.password)
+            }
+            do {
+                try service.sessionManager.saveSession(user: user)
+            } catch {
+                currentFlow = .login
+                errorMessage = "Your account exists, but its data couldn’t be opened. Check device storage and log in again."
+            }
         } catch {
-            handleError(error)
+            errorMessage = error.localizedDescription
         }
-    }
-    
-    func handleSignUp(username: String, password: String) async {
-        do {
-            let user = try await authService.signUp(username: username, password: password)
-            sessionManager.saveSession(user: user)
-            authState = .authenticated
-            currentFlow = .complete
-        } catch {
-            handleError(error)
-        }
-    }
-    
-    private func handleError(_ error: Error) {
-        errorMessage = (error as? AuthError)?.errorDescription ?? "An unknown error occurred"
-        showError = true
-    }
-    
-    func updateDependencies(authService: AuthenticationService, sessionManager: SessionManager) {
-        self.authService = authService
-        self.sessionManager = sessionManager
     }
 }

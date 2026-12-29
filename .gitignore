@@ -1,1 +1,7 @@
 Univestal.xcodeproj/project.xcworkspace/xcuserdata/nathanegbuna.xcuserdatad/UserInterfaceState.xcuserstate
+
+.DS_Store
+Univestal/Config.plist
+xcuserdata/
+DerivedData/
+Univestal/Local/Config.plist

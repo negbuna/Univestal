@@ -1,103 +1,68 @@
-//
-//  Profile.swift
-//  Univestal
-//
-//  Created by Nathan Egbuna on 7/8/24.
-//
-
 import SwiftUI
+import PhotosUI
 
 struct ProfileView: View {
-    @EnvironmentObject private var sessionManager: SessionManager
-    @Environment(\.dismiss) private var dismiss
-    
-    @State var isEditable: Bool = true
-    @State var image: UIImage?
-    @State private var isProfileUpdated = false
-    @State private var showImagePicker = false
-    
+    @EnvironmentObject private var session: SessionManager
+    @State private var selection: PhotosPickerItem?
+    @State private var image: UIImage?
+    @State private var failed = false
+
     var body: some View {
         NavigationStack {
-            ZStack {
-                ColorManager.bkgColor
-                    .ignoresSafeArea()
-                
-                VStack(alignment: .center) {
-                    VStack(alignment: .center, spacing: 40) {
-                        if let image = image {
-                            Image(uiImage: image)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 200, height: 200)
-                                .clipShape(Circle())
-                                .shadow(color: Color.primary.opacity(0.5), radius: 15)
-                                .onTapGesture {
-                                    self.showImagePicker = true
-                                }
-                        } else {
-                            defaultProfile
-                                .onTapGesture {
-                                    self.showImagePicker = true
-                                }
-                        }
-                        
-                        if isEditable {
-                            if let username = sessionManager.currentUser?.username {
-                                Text(username)
-                                    .font(.title)
-                                    .fontWeight(.semibold)
+            ScrollView {
+                VStack(spacing: 32) {
+                    PhotosPicker(selection: $selection, matching: .images) {
+                        Group {
+                            if let image {
+                                Image(uiImage: image).resizable().scaledToFill()
                             } else {
-                                Text("User")
-                                    .font(.title)
-                                    .fontWeight(.semibold)
+                                Image(systemName: "person.circle.fill").resizable().scaledToFit().foregroundStyle(.gray)
                             }
                         }
-                        
-                        // Use a computed property for the join date
-                        Text("Member since \(joinDate)")
-                        
-                        Spacer()
+                        .frame(width: 200, height: 200)
+                        .clipShape(Circle())
                     }
-                    .padding()
-                    
+                    .accessibilityLabel("Change profile picture")
+                    if let user = session.currentUser {
+                        Text(user.username).font(.title.weight(.semibold))
+                            .multilineTextAlignment(.center)
+                        if let date = user.joinedAt {
+                            Text("Member since \(date.formatted(.dateTime.month(.wide).year()))")
+                        }
+                    }
                     Divider()
-                    
-                    Spacer()
+                }
+                .padding()
+            }
+            .task(id: selection) {
+                guard let url = session.photoURL else { return }
+                guard let selection else {
+                    image = UIImage(contentsOfFile: url.path)
+                    return
+                }
+                do {
+                    guard let data = try await selection.loadTransferable(type: Data.self),
+                          let original = UIImage(data: data),
+                          let thumbnail = await original.byPreparingThumbnail(ofSize: CGSize(width: 600, height: 600)),
+                          let jpeg = thumbnail.jpegData(compressionQuality: 0.85)
+                    else { throw AuthError.storageError }
+                    try Task.checkCancellation()
+                    guard session.photoURL == url else { return }
+                    try jpeg.write(to: url, options: [.atomic, .completeFileProtection])
+                    image = thumbnail
+                } catch {
+                    if !Task.isCancelled { failed = true }
                 }
             }
+            .alert("Couldn’t save this picture", isPresented: $failed) { Button("OK") {} }
             .navigationTitle("Profile")
             .navigationBarTitleDisplayMode(.inline)
-            .navigationBarBackButtonHidden(true)
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    NavigationLink(destination: SettingsView()) {
-                        Image(systemName: "gearshape.fill")
-                    }
+                ToolbarItem(placement: .topBarLeading) {
+                    NavigationLink(destination: SettingsView()) { Image(systemName: "gearshape.fill") }
+                        .accessibilityLabel("Settings")
                 }
-            }
-            .sheet(isPresented: $showImagePicker) {
-                ImagePicker(selectedImage: $image)
             }
         }
     }
-    
-    private var defaultProfile: some View {
-        Image(systemName: "person.circle.fill")
-            .resizable()
-            .scaledToFit()
-            .frame(width: 200, height: 200)
-            .foregroundColor(.gray)
-    }
-    
-    private var joinDate: String {
-        // Format current date as fallback
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MMMM yyyy"
-        return formatter.string(from: Date())
-    }
-}
-
-#Preview {
-    ProfileView()
-        .environmentObject(SessionManager())
 }

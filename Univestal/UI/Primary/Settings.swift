@@ -62,6 +62,9 @@ struct SettingsView: View {
                     }
                 } // end section header
             } // end list
+            .alert("Couldn’t Delete Account", isPresented: $showError) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(errorMessage) }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(true)
@@ -90,7 +93,7 @@ struct SettingsView: View {
         Task {
             do {
                 if let username = authService.sessionManager.currentUser?.username {
-                    try await authService.deleteAccount(username: username)
+                    try authService.deleteAccount(username: username)
                 }
             } catch {
                 await MainActor.run {

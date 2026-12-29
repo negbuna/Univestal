@@ -8,47 +8,34 @@
 import SwiftUI
 
 struct HomepageView: View {
-    @EnvironmentObject private var appData: AppData
-    @EnvironmentObject private var sessionManager: SessionManager
-    
     var body: some View {
         TabView {
-            NavigationStack {
-                UVHubView()
-            }
-            .tabItem {
-                Label("Hub", systemImage: "globe")
-            }
-            
-            NavigationStack {
-                Watchlist()
-            }
-            .tabItem {
-                Label("Watchlist", systemImage: "star.fill")
-            }
-            
-            NavigationStack {
-                TradingView()
-            }
-            .tabItem {
-                Label("Trade", systemImage: "chart.bar.xaxis")
-            }
-            
-            NavigationStack {
-                Learn()
-            }
-            .tabItem {
-                Label("Learn", systemImage: "puzzlepiece.extension.fill")
-            }
-            
-            NavigationStack {
-                ProfileView()
-            }
-            .tabItem {
-                Label("Me", systemImage: "person.fill")
-            }
+            UVHubView()
+                .tabItem {
+                    Label("Hub", systemImage: "globe")
+                }
+
+            Watchlist()
+                .tabItem {
+                    Label("Watchlist", systemImage: "star.fill")
+                }
+
+            TradingView()
+                .tabItem {
+                    Label("Trade", systemImage: "chart.bar.xaxis")
+                }
+
+            Learn()
+                .tabItem {
+                    Label("Learn", systemImage: "puzzlepiece.extension.fill")
+                }
+
+            ProfileView()
+                .tabItem {
+                    Label("Me", systemImage: "person.fill")
+                }
         }
-        .accentColor(.blue)
+        .tint(.blue)
     }
 }
 

@@ -14,105 +14,80 @@ struct StockSearch: View {
     @Environment(\.dismiss) private var dismiss
     @Binding var searchText: String
     @State private var isLoading = true
-    @State private var currentPage = 1
-    @State private var hasMorePages = true
-    @State private var searchTask: Task<Void, Never>?
-    
+    @State private var results: [Stock] = []
+    @State private var error: String?
+    @State private var page = 1
+    @State private var hasMore = false
+
+    private var query: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     var body: some View {
         NavigationStack {
-            ZStack {
-                if isLoading && environment.stocks.isEmpty {
-                    ProgressView()
-                } else {
-                    stockListView
+            List {
+                ForEach(results, id: \.symbol) { stock in StockRowItem(stock: stock) }
+                if isLoading {
+                    ProgressView().frame(maxWidth: .infinity)
+                } else if let error {
+                    Text(error).foregroundStyle(.secondary)
+                } else if hasMore {
+                    Button("Load More") { page += 1 }
                 }
             }
-            .task {
-                if environment.stocks.isEmpty {
-                    isLoading = true
-                    try? await environment.fetchStockData()
-                }
-                isLoading = false
+            .overlay {
+                if !isLoading && results.isEmpty && error == nil { ContentUnavailableView.search(text: query) }
             }
             .navigationTitle("Stocks")
             .navigationBarBackButtonHidden(true)
             .searchable(text: $searchText)
-            .onChange(of: searchText) {
-                searchTask?.cancel()
-                searchTask = Task {
-                    try? await Task.sleep(nanoseconds: 500_000_000) // 500ms debounce
-                    guard !Task.isCancelled else { return }
-                    await resetAndSearch()
-                }
-            }
+            .onChange(of: query) { page = 1 }
+            .task(id: "\(page):\(query)") { await search(query, page: page) }
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .foregroundColor(.blue)
-                    }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { dismiss() } label: { Image(systemName: "chevron.left") }.accessibilityLabel("Back")
                 }
             }
         }
     }
-    
-    private var stockListView: some View {
-        List {
-            ForEach(environment.stocks, id: \.symbol) { stock in
-                StockRowItem(stock: stock)
+
+    private func search(_ term: String, page: Int) async {
+        isLoading = true
+        error = nil
+        if page == 1 { results = [] }
+        defer { if !Task.isCancelled { isLoading = false } }
+        guard !Config.finnhubKey.isEmpty else { error = "Stock quotes aren’t configured."; return }
+        do {
+            let symbols: [String]
+            let more: Bool
+            if term.isEmpty {
+                let all = Storage().commonStocks
+                symbols = Array(all.dropFirst((page - 1) * 8).prefix(8))
+                more = page * 8 < all.count
+            } else {
+                try await Task.sleep(for: .milliseconds(350))
+                let matches = try await finnhub.searchStocks(query: term, page: page)
+                symbols = matches.items.map(\.symbol)
+                more = matches.hasNextPage
             }
-            loadingIndicator
-        }
-        .overlay {
-            if environment.stocks.isEmpty && !isLoading {
-                ContentUnavailableView(
-                    "No Results",
-                    systemImage: "magnifyingglass",
-                    description: Text("Try searching for a company name or symbol")
-                )
+            try Task.checkCancellation()
+            hasMore = more
+            var seen = Set(results.map(\.symbol))
+            for symbol in symbols where seen.insert(symbol).inserted {
+                try Task.checkCancellation()
+                if let existing = environment.stocks.first(where: { $0.symbol == symbol }) {
+                    results.append(existing)
+                } else if let stock = try await finnhub.fetchStocks(symbols: [symbol]).first {
+                    try Task.checkCancellation()
+                    environment.mergeStocks([stock])
+                    results.append(stock)
+                }
             }
-        }
-    }
-    
-    private var loadingIndicator: some View {
-        Group {
-            if isLoading {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .padding()
-            }
-        }
-    }
-    
-    private func resetAndSearch() async {
-        currentPage = 1
-        hasMorePages = true
-        loadNextPageIfNeeded()
-    }
-    
-    private func loadNextPageIfNeeded() {
-        guard !isLoading, hasMorePages else { return }
-        
-        Task {
-            isLoading = true
-            do {
-                let response = try await finnhub.searchStocks(
-                    query: searchText.isEmpty ? "" : searchText,
-                    page: currentPage
-                )
-                currentPage += 1
-                hasMorePages = response.hasNextPage
-            } catch {
-                print("Search error: \(error)")
-            }
-            isLoading = false
+            if !symbols.isEmpty && results.isEmpty && !Task.isCancelled { error = "Quotes are unavailable. Try again later." }
+        } catch {
+            if !Task.isCancelled { self.error = "Couldn’t load stocks. Please try again." }
         }
     }
 }
 
-// Update StockRowItem to use Stock directly instead of StockLookup
 struct StockRowItem: View {
     let stock: Stock
     

@@ -11,49 +11,41 @@ struct Watchlist: View {
     @EnvironmentObject var appData: AppData
     @EnvironmentObject var environment: TradingEnvironment
     @EnvironmentObject var finnhub: Finnhub
-    @State private var searchText = ""
-    @State private var selectedCoinID: String? = nil
     @State private var isLoading = true
 
-    // Add computed property to filter coins
     private var watchlistCoins: [Coin] {
-        // Get coins that are in the watchlist
-        let coins = environment.coins.filter { coin in
-            appData.watchlist.contains(coin.id)
-        }
-        print("📋 Found \(coins.count) coins in watchlist")
-        print("🔍 Watchlist IDs: \(appData.watchlist)")
-        print("🎯 Matched coins: \(coins.map { $0.id })")
-        return coins
+        environment.coins.filter { appData.watchlist.contains($0.id) }
     }
 
     private var watchlistStocks: [Stock] {
-        let stocks = environment.stocks.filter { stock in
-            appData.stockWatchlist.contains(stock.symbol)
-        }
-        print("📈 Found \(stocks.count) stocks in watchlist")
-        print("🔍 Stock Watchlist symbols: \(appData.stockWatchlist)")
-        print("🎯 Matched stocks: \(stocks.map { $0.symbol })")
-        return stocks
+        environment.stocks.filter { appData.stockWatchlist.contains($0.symbol) }
     }
 
-    var filteredWatchlistCoins: [Coin] {
-        if searchText.isEmpty {
-            return watchlistCoins
-        } else {
-            return watchlistCoins.filter { $0.name.lowercased().contains(searchText.lowercased()) }
+    private func reload(refresh: Bool = false) async {
+        isLoading = true
+        if (refresh || environment.coins.isEmpty) && !appData.watchlist.isEmpty {
+            await environment.fetchCryptoData()
         }
-    }
-    
-    var selectedCoin: Coin? {
-        guard let id = selectedCoinID else { return nil }
-        return environment.findCoin(byId: id)
+        if refresh, !appData.stockWatchlist.isEmpty {
+            if let quotes = try? await finnhub.fetchStocks(symbols: appData.stockWatchlist.sorted()) {
+                environment.mergeStocks(quotes)
+            }
+        } else {
+            await environment.loadMissingStocks(appData.stockWatchlist)
+        }
+        isLoading = false
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 20) {
+                    if isLoading {
+                        ProgressView()
+                    } else if watchlistCoins.count < appData.watchlist.count || watchlistStocks.count < appData.stockWatchlist.count {
+                        Text("Some quotes are unavailable. Pull down to retry.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                     // Crypto Section
                     WatchlistSection(
                         title: "Cryptocurrencies",
@@ -81,15 +73,8 @@ struct Watchlist: View {
                 }
                 .padding()
             }
-            .task {
-                print("🔄 Loading coins...")
-                print("📱 Current watchlist: \(appData.watchlist)")
-                if environment.coins.isEmpty {
-                    await environment.fetchCryptoData()
-                }
-                print("✅ Loaded \(environment.coins.count) coins")
-                isLoading = false
-            }
+            .task { await reload() }
+            .refreshable { await reload(refresh: true) }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     NavigationLink(destination: Search()) {
@@ -128,10 +113,10 @@ struct WatchlistSection<Content: View>: View {
                     .padding()
             } else {
                 content()
-                    .background(Color(UIColor.systemBackground))
+                    .background(.background, in: Rectangle())
             }
         }
-        .background(Color(UIColor.systemBackground))
+        .background(.background, in: Rectangle())
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
@@ -178,7 +163,7 @@ struct CoinWatchlistRow: View {
         }
         .padding(.vertical, 8)
         .padding(.horizontal)
-        .background(Color(UIColor.systemBackground))
+        .background(.background, in: Rectangle())
         .overlay(
             Rectangle()
                 .frame(height: 1)
@@ -186,9 +171,6 @@ struct CoinWatchlistRow: View {
                 .offset(y: 16),
             alignment: .bottom
         )
-        .onAppear {
-            print("🎯 Rendering coin: \(coin.id)")
-        }
     }
 }
 
@@ -199,9 +181,7 @@ struct StockWatchlistRow: View {
     var body: some View {
         HStack {
             Button(action: {
-                print("Before toggle: \(appData.stockWatchlist)") // Debug print
                 appData.toggleStockWatchlist(for: stock.symbol)
-                print("After toggle: \(appData.stockWatchlist)") // Debug print
             }) {
                 Image(systemName: appData.stockWatchlist.contains(stock.symbol) ? "star.fill" : "star")
                     .foregroundColor(appData.stockWatchlist.contains(stock.symbol) ? .yellow : .gray)
@@ -230,7 +210,7 @@ struct StockWatchlistRow: View {
         }
         .padding(.vertical, 8)
         .padding(.horizontal)
-        .background(Color(UIColor.systemBackground))
+        .background(.background, in: Rectangle())
         .overlay(
             Rectangle()
                 .frame(height: 1)

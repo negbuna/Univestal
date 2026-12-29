@@ -1,6 +1,7 @@
 import Foundation
 
 enum APIError: Error {
+    case invalidRequestConfiguration
     case invalidURL
     case requestFailed(Error)
     case invalidResponse
@@ -10,7 +11,7 @@ enum APIError: Error {
 }
 
 protocol APIEndpoint {
-    associatedtype Response: Codable
+    associatedtype Response: Codable & Sendable
     
     var baseURL: String { get }
     var path: String { get }

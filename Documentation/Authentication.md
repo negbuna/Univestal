@@ -1,32 +1,17 @@
-# Authentication System Documentation
+# Local accounts
 
-## Overview
-The authentication system provides local user authentication using secure storage and biometric capabilities.
+Univestal keeps accounts on the device. Signing out closes the session. Relaunching the app requires a new login. New usernames need at least three characters after trimming surrounding whitespace. Passwords need six characters. The login screen accepts older, shorter credentials.
 
-## Components
-- `AuthenticationService`: Handles auth operations
-- `SecureStorage`: Manages credential storage in Keychain
-- `SessionManager`: Maintains user session state
-- `AuthLogger`: Handles authentication logging
+## Identity and data
 
-## Security Features
-- Password hashing using SHA-256
-- Secure credential storage in Keychain
-- Biometric authentication support
-- Session management
-- Proper error handling
+The Keychain record holds a random account ID and a salted PBKDF2-HMAC-SHA256 verifier. The service upgrades older SHA-256 verifiers after a successful password check. The session opens the Core Data database for that account before showing the home tabs. Each account also has its own profile image.
 
-## Usage Examples
-```swift
-// Sign up
-let auth = AuthenticationService()
-try await auth.signUp(username: "user", password: "pass")
+Older versions used one database for every account. A single legacy account continues using that database. If the device has multiple legacy accounts, the app keeps the old database separate and starts each user with an empty watchlist and a new practice portfolio. The old records have no owner information. The app does not automatically merge or delete that shared history.
 
-// Sign in
-let user = try await auth.signIn(username: "user", password: "pass")
+## Local configuration
 
-// Reset password
-try await auth.resetPassword(username: "user", 
-                           currentPassword: "old", 
-                           newPassword: "new")
-```
+The app can build without API keys. For news and stock quotes, copy `Univestal/Local/Config.example.plist` to `Univestal/Local/Config.plist` and fill in `NEWS-API` and `FINNHUB-KEY`. On an existing checkout, copy only those two entries from the old `Univestal/Config.plist`. Git ignores both private paths. Xcode copies the Local directory into the app. Use a server for any credentials that must remain private in distributed builds.
+
+## Verification
+
+The unit tests use temporary Core Data stores and deterministic substitutes for Keychain and network responses. The UI test creates a uniquely named local account, signs out, signs back in, and deletes the test account. Run it on an iPhone simulator in Xcode using the Univestal scheme.

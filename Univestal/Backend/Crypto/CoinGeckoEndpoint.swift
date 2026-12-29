@@ -19,7 +19,7 @@ enum CoinGeckoEndpoint {
             ]
         }
         var resourceType: APIResourceType { .cryptoPrice }
-        var cacheKey: String { "markets" }
+        var cacheKey: String { "markets_\(page)" }
     }
     
     struct Search: PaginatedEndpoint {

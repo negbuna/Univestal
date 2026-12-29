@@ -1,153 +1,114 @@
 import Foundation
 import CryptoKit
-import LocalAuthentication
+import CommonCrypto
 import Combine
-import CoreData
 
 @MainActor
-class AuthenticationService: ObservableObject, AuthenticationServiceProtocol {
+final class AuthenticationService: ObservableObject, AuthenticationServiceProtocol {
     private let storage: SecureStorageProtocol
-    let sessionManager: SessionManager 
-    
-    init(storage: SecureStorageProtocol = SecureStorage(), sessionManager: SessionManager) {
+    private let defaults: UserDefaults
+    let sessionManager: SessionManager
+
+    init(storage: SecureStorageProtocol = SecureStorage(), sessionManager: SessionManager, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         self.storage = storage
         self.sessionManager = sessionManager
     }
-    
+
     func signIn(username: String, password: String) async throws -> User {
-        guard !username.isEmpty, !password.isEmpty else {
-            throw AuthError.invalidInput
+        guard !username.isEmpty, !password.isEmpty else { throw AuthError.invalidInput }
+        // Try the exact legacy spelling first, including any surrounding spaces.
+        let record: Credentials
+        do {
+            record = try storage.getCredentials(for: username)
+        } catch AuthError.userNotFound {
+            let trimmed = username.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard username != trimmed, !trimmed.isEmpty else { throw AuthError.userNotFound }
+            record = try storage.getCredentials(for: trimmed)
         }
-        
-        let hashedPassword = hashPassword(password)
-        let credentials = try storage.getCredentials(for: username)
-        
-        guard credentials.password == hashedPassword else {
-            throw AuthError.invalidPassword
+        try await Password.verify(password, against: record.password)
+        if !record.password.hasPrefix("v2:") {
+            let upgraded = try await Password.encode(password)
+            try storage.updatePassword(upgraded, for: record.username)
         }
-        
-        let user = User(id: UUID().uuidString, username: username)
-        return user
+
+        if let id = record.accountID {
+            return User(id: id.uuidString, username: record.username, joinedAt: record.joinedAt, usesLegacyStore: false)
+        }
+        // Never assign shared history to a guessed owner, even after another user deletes their account.
+        let key = "univestal.legacy.shared"
+        if try storage.legacyUsernames().count > 1 { defaults.set(true, forKey: key) }
+        return User(id: Password.digest(record.username), username: record.username, joinedAt: record.joinedAt,
+                    usesLegacyStore: !defaults.bool(forKey: key))
     }
-    
+
     func signUp(username: String, password: String) async throws -> User {
-        // First validate input
-        guard !username.isEmpty, !password.isEmpty else {
-            throw AuthError.invalidInput
-        }
-        
-        // Check if username is taken
-        let isTaken = try storage.isUsernameTaken(username)
-        guard !isTaken else {
-            throw AuthError.usernameTaken
-        }
-        
-        let hashedPassword = hashPassword(password)
-        try storage.saveCredentials(
-            Credentials(username: username, password: hashedPassword)
-        )
-        
-        let user = User(id: UUID().uuidString, username: username)
-        return user
+        let input = Registration(username: username, password: password, confirmation: password)
+        guard input.isValid else { throw AuthError.invalidInput }
+        let id = UUID()
+        let encoded = try await Password.encode(password)
+        try storage.insert(Credentials(username: input.name, password: encoded, accountID: id))
+        return User(id: id.uuidString, username: input.name, joinedAt: Date(), usesLegacyStore: false)
     }
-    
-    func signOut() async throws {
-        sessionManager.clearSession()
-    }
-    
+
+    func signOut() async throws { sessionManager.clearSession() }
+
     func resetPassword(username: String, currentPassword: String, newPassword: String) async throws {
-        // Verify current password
-        let currentHashedPassword = hashPassword(currentPassword)
-        let credentials = try storage.getCredentials(for: username)
-        
-        guard credentials.password == currentHashedPassword else {
-            throw AuthError.invalidPassword
-        }
-        
-        // Save new password
-        let newHashedPassword = hashPassword(newPassword)
-        try storage.saveCredentials(
-            Credentials(username: username, password: newHashedPassword)
-        )
+        guard newPassword.count >= 6 else { throw AuthError.invalidInput }
+        let record = try storage.getCredentials(for: username)
+        try await Password.verify(currentPassword, against: record.password)
+        let encoded = try await Password.encode(newPassword)
+        try storage.updatePassword(encoded, for: username)
     }
-    
+
     func migrateUser(username: String, legacyCredentials: String) async throws {
         guard let data = Data(base64Encoded: legacyCredentials),
-              let credentials = try? JSONDecoder().decode(Credentials.self, from: data) else {
-            throw AuthError.invalidInput
-        }
-        
-        try storage.saveCredentials(credentials)
+              let record = try? JSONDecoder().decode(Credentials.self, from: data),
+              record.username == username else { throw AuthError.invalidInput }
+        try storage.insert(Credentials(username: username, password: record.password))
     }
-    
-    func deleteAccount(username: String) async throws {
-        guard let currentUser = sessionManager.currentUser else {
-            throw AuthError.userNotFound
+
+    func deleteAccount(username: String) throws {
+        guard let user = sessionManager.currentUser, user.username == username,
+              let store = sessionManager.store else { throw AuthError.invalidInput }
+        if let url = sessionManager.photoURL, FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
         }
-        
-        // Ensure we're deleting the correct account
-        guard currentUser.username == username else {
-            throw AuthError.invalidInput
-        }
-        
-        let context = PersistenceController.shared.container.viewContext
-        
-        // Delete watchlist items without using username predicate
-        let watchlistRequest = NSFetchRequest<WatchlistItem>(entityName: "WatchlistItem")
-        let stockWatchlistRequest = NSFetchRequest<StockWatchlistItem>(entityName: "StockWatchlistItem")
-        
-        // Fetch and delete all items
-        if let watchlistItems = try? context.fetch(watchlistRequest) {
-            for item in watchlistItems {
-                context.delete(item)
-            }
-        }
-        
-        if let stockWatchlistItems = try? context.fetch(stockWatchlistRequest) {
-            for item in stockWatchlistItems {
-                context.delete(item)
-            }
-        }
-        
-        try context.save()
-        
-        // Delete from secure storage
+        try store.clearAccount()
         try storage.deleteUser(username)
-        
-        // Clear session on main thread
-        await MainActor.run {
-            sessionManager.clearSession()
-        }
+        sessionManager.clearSession()
     }
-    
-    private func deleteUserData(for username: String) async throws {
-        // Delete from Core Data
-        let context = PersistenceController.shared.container.viewContext
-        
-        // Delete watchlist items
-        let watchlistRequest = NSFetchRequest<WatchlistItem>(entityName: "WatchlistItem")
-        watchlistRequest.predicate = NSPredicate(format: "username == %@", username)
-        let watchlistItems = try context.fetch(watchlistRequest)
-        
-        // Delete stock watchlist items
-        let stockWatchlistRequest = NSFetchRequest<StockWatchlistItem>(entityName: "StockWatchlistItem")
-        stockWatchlistRequest.predicate = NSPredicate(format: "username == %@", username)
-        let stockWatchlistItems = try context.fetch(stockWatchlistRequest)
-        
-        // Perform deletions
-        for item in watchlistItems {
-            context.delete(item)
-        }
-        for item in stockWatchlistItems {
-            context.delete(item)
-        }
-        
-        try context.save()
+}
+
+private enum Password {
+    static func digest(_ input: String) -> String {
+        SHA256.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
     }
-    
-    private func hashPassword(_ password: String) -> String {
-        let inputData = Data(password.utf8)
-        let hashed = SHA256.hash(data: inputData)
-        return hashed.compactMap { String(format: "%02x", $0) }.joined()
+
+    static func encode(_ password: String) async throws -> String {
+        let salt = UUID().uuidString
+        return try await derive(password, salt: salt)
+    }
+
+    static func verify(_ password: String, against stored: String) async throws {
+        let parts = stored.split(separator: ":")
+        let candidate: String
+        if parts.count == 3, parts.first == "v2" {
+            candidate = try await derive(password, salt: String(parts[1]))
+        } else {
+            candidate = digest(password)
+        }
+        guard candidate == stored else { throw AuthError.invalidPassword }
+    }
+
+    private static func derive(_ password: String, salt: String) async throws -> String {
+        try await Task.detached(priority: .userInitiated) {
+            var bytes = [UInt8](repeating: 0, count: 32)
+            let status = CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), password, password.utf8.count,
+                                              Array(salt.utf8), salt.utf8.count,
+                                              CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), 600_000, &bytes, 32)
+            guard status == kCCSuccess else { throw AuthError.storageError }
+            return "v2:\(salt):\(Data(bytes).base64EncodedString())"
+        }.value
     }
 }

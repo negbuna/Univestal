@@ -14,7 +14,7 @@ class AppData: ObservableObject {
     @Published var stockWatchlist: Set<String> = []
     private let viewContext: NSManagedObjectContext
 
-    init(context: NSManagedObjectContext = PersistenceController.shared.container.viewContext) {
+    init(context: NSManagedObjectContext = PersistenceController.preview.container.viewContext) {
         self.viewContext = context
         loadWatchlistFromCoreData()
     }
@@ -48,7 +48,7 @@ class AppData: ObservableObject {
         } else if number < 0 {
             return .red
         } else {
-            return .white
+            return .secondary
         }
     }
     
@@ -63,8 +63,8 @@ class AppData: ObservableObject {
             let stockItems = try viewContext.fetch(stockRequest)
             watchlist = Set(items.compactMap { $0.coinId })
             stockWatchlist = Set(stockItems.compactMap { $0.stockSymbol })
-            print("Loaded stock watchlist: \(stockWatchlist)")
         } catch {
+            viewContext.rollback()
             print("Error loading watchlists: \(error)")
         }
     }
@@ -75,7 +75,6 @@ class AppData: ObservableObject {
         } else {
             addToWatchlist(coinId)
         }
-        objectWillChange.send()
     }
     
     func toggleStockWatchlist(for symbol: String) {
@@ -84,7 +83,6 @@ class AppData: ObservableObject {
         } else {
             addToStockWatchlist(symbol)
         }
-        objectWillChange.send()
     }
     
     private func addToWatchlist(_ coinId: String) {
@@ -97,6 +95,7 @@ class AppData: ObservableObject {
             try viewContext.save()
             watchlist.insert(coinId)
         } catch {
+            viewContext.rollback()
             print("Error adding to watchlist: \(error)")
         }
     }
@@ -111,6 +110,7 @@ class AppData: ObservableObject {
             try viewContext.save()
             watchlist.remove(coinId)
         } catch {
+            viewContext.rollback()
             print("Error removing from watchlist: \(error)")
         }
     }
@@ -125,6 +125,7 @@ class AppData: ObservableObject {
             try viewContext.save()
             stockWatchlist.insert(symbol)
         } catch {
+            viewContext.rollback()
             print("Error adding to stock watchlist: \(error)")
         }
     }
@@ -139,6 +140,7 @@ class AppData: ObservableObject {
             try viewContext.save()
             stockWatchlist.remove(symbol)
         } catch {
+            viewContext.rollback()
             print("Error removing from stock watchlist: \(error)")
         }
     }

@@ -14,7 +14,7 @@ class StockSearchViewModel: ObservableObject {
     private let finnhub: Finnhub
     
     init(finnhub: Finnhub) {
-        self.finnhub = Finnhub.shared
+        self.finnhub = finnhub
     }
     
     func search() {
@@ -37,7 +37,7 @@ class StockSearchViewModel: ObservableObject {
             return
         }
         
-        let thresholdIndex = stocks.index(stocks.endIndex, offsetBy: -5)
+        let thresholdIndex = max(0, stocks.count - 5)
         if let itemIndex = stocks.firstIndex(where: { $0.symbol == item.symbol }),
            itemIndex >= thresholdIndex {
             Task { await loadNextPage() }

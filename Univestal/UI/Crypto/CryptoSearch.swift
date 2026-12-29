@@ -23,9 +23,7 @@ struct CryptoSearch: View {
                         ProgressView()
                     } else {
                         List {
-                            let _ = print("Rendering \(environment.coins.count) coins")
-                            
-                            ForEach(environment.coins) { coin in
+                            ForEach(environment.filteredCoins(matching: searchText)) { coin in
                                 NavigationLink(destination: CoinDetailView(coin: coin)) {
                                     CoinRow(for: coin)
                                 }
@@ -50,10 +48,14 @@ struct CryptoSearch: View {
                 }
             }
             .searchable(text: $searchText)
-            .onChange(of: searchText) {
-                print("Search text changed to: \(searchText)")
-                Task {
-                    await environment.fetchCryptoData()
+            .overlay {
+                if !isLoading && environment.filteredCoins(matching: searchText).isEmpty {
+                    if environment.coins.isEmpty {
+                        ContentUnavailableView("Market data unavailable", systemImage: "wifi.slash",
+                                               description: Text("Pull down to retry."))
+                    } else {
+                        ContentUnavailableView.search(text: searchText)
+                    }
                 }
             }
             .task {

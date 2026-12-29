@@ -5,15 +5,17 @@ actor APIClient {
     
     private let session: URLSession
     private let decoder: JSONDecoder
+    private let useCache: Bool
     
-    init(session: URLSession = .shared, decoder: JSONDecoder = JSONDecoder()) {
+    init(session: URLSession = .shared, decoder: JSONDecoder = JSONDecoder(), useCache: Bool = true) {
+        self.useCache = useCache
         self.session = session
         self.decoder = decoder
     }
     
     func send<E: APIEndpoint>(_ endpoint: E) async throws -> E.Response {
         // Try cache first
-        if let cached: E.Response = await APICache.shared.value(
+        if useCache, let cached: E.Response = await APICache.shared.value(
             type: endpoint.resourceType,
             key: endpoint.cacheKey
         ) {
@@ -33,8 +35,9 @@ actor APIClient {
         case 200...299:
             do {
                 let decoded = try decoder.decode(E.Response.self, from: data)
-                // Cache successful response
-                await APICache.shared.cache(decoded, type: endpoint.resourceType, key: endpoint.cacheKey)
+                if useCache {
+                    await APICache.shared.cache(decoded, type: endpoint.resourceType, key: endpoint.cacheKey)
+                }
                 return decoded
             } catch {
                 throw APIError.decodingFailed(error)

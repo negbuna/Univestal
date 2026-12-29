@@ -7,26 +7,30 @@
 
 import SwiftUI
 import CoreData
+import Combine
 
 @MainActor
 class TradingEnvironment: ObservableObject {
-    static let shared = TradingEnvironment()
-    private let coreDataStack = CoreDataStack.shared
+    static let shared = TradingEnvironment(context: PersistenceController.preview.container.viewContext)
+    private let context: NSManagedObjectContext
     private let dataManager = DataManager.shared
+    private var subscriptions = Set<AnyCancellable>()
     let crypto = Crypto.shared
     
     @Published var currentPortfolio: CDPortfolio?
     @Published var stocks: [Stock] = []
     @Published var coins: [Coin] = []
     
-    private init() {
+    init(context: NSManagedObjectContext) {
+        self.context = context
         setupPortfolio()
         setupDataSubscriptions()
     }
     
     private func setupDataSubscriptions() {
         dataManager.$stocks
-            .assign(to: &$stocks)
+            .sink { [weak self] updates in self?.mergeStocks(updates) }
+            .store(in: &subscriptions)
         
         dataManager.$coins
             .assign(to: &$coins)
@@ -36,121 +40,109 @@ class TradingEnvironment: ObservableObject {
         let fetchRequest: NSFetchRequest<CDPortfolio> = CDPortfolio.fetchRequest()
         
         do {
-            let portfolios = try coreDataStack.context.fetch(fetchRequest)
+            let portfolios = try context.fetch(fetchRequest)
             if let existingPortfolio = portfolios.first {
                 self.currentPortfolio = existingPortfolio
             } else {
-                let newPortfolio = CDPortfolio(context: coreDataStack.context)
+                let newPortfolio = CDPortfolio(context: context)
                 newPortfolio.balance = 100_000 // Initial balance
-                try coreDataStack.context.save()
+                try context.save()
                 self.currentPortfolio = newPortfolio
             }
         } catch {
+            context.rollback()
             print("Error setting up portfolio: \(error)")
         }
     }
 
-    // Portfolio properties
-    var portfolioBalance: Double {
-        currentPortfolio?.balance ?? 0.0
+    var portfolioBalance: Double { currentPortfolio?.balance ?? 0 }
+    var totalPortfolioValue: Double { portfolioBalance + holdings.reduce(0) { $0 + $1.totalValue } }
+
+    private func saveTrade() throws {
+        do {
+            try context.save()
+            objectWillChange.send()
+        } catch {
+            context.rollback()
+            throw error
+        }
     }
 
-    var totalPortfolioValue: Double {
-        let holdings = holdings.reduce(0.0) { $0 + $1.totalValue }
-        return portfolioBalance + holdings
+    // A decimal input can differ from the result of prior Double arithmetic by
+    // a few representable steps. Never grant an absolute allowance on a tiny position.
+    static func closingAmount(_ requested: Double, available: Double) -> Double {
+        guard requested > 0, available > 0, requested.isFinite, available.isFinite,
+              abs(requested - available) <= 4 * available.ulp else { return requested }
+        return available
     }
 
-    // MARK: - Trading Methods
+    static func canFill(_ requested: Double, available: Double) -> Bool {
+        requested.isFinite && requested > 0 && available.isFinite &&
+            closingAmount(requested, available: available) <= available
+    }
+
+    private func validate(id: String, type: AssetType, quantity: Double, price: Double, selling: Bool) throws -> (CDPortfolio, Double, Double) {
+        guard let portfolio = currentPortfolio else { throw PaperTradingError.generalError }
+        let value = quantity * price
+        guard !id.isEmpty, price > 0, quantity > 0, value > 0, value.isFinite else {
+            throw PaperTradingError.invalidQuantity
+        }
+        if selling {
+            let owned = holdings.first { $0.type == type && $0.id == id }?.quantity ?? 0
+            guard Self.canFill(quantity, available: owned) else { throw PaperTradingError.insufficientHoldings }
+            let sold = Self.closingAmount(quantity, available: owned)
+            let balance = portfolio.balance + sold * price
+            guard balance.isFinite else { throw PaperTradingError.invalidQuantity }
+            return (portfolio, -sold, balance)
+        }
+        guard Self.canFill(value, available: portfolio.balance) else { throw PaperTradingError.insufficientBalance }
+        let debit = Self.closingAmount(value, available: portfolio.balance)
+        return (portfolio, quantity, portfolio.balance - debit)
+    }
+
     func executeTrade(coinId: String, symbol: String, name: String, quantity: Double, currentPrice: Double) throws {
-        let totalCost = currentPrice * quantity
-        
-        guard let portfolio = currentPortfolio,
-              portfolio.balance >= totalCost else {
-            throw PaperTradingError.insufficientBalance
-        }
-        
-        let trade = CDTrade(context: coreDataStack.context)
-        trade.id = UUID()
-        trade.coinId = coinId
-        trade.coinSymbol = symbol
-        trade.coinName = name
-        trade.quantity = quantity
-        trade.purchasePrice = currentPrice
-        trade.purchaseDate = Date()
-        trade.currentPrice = currentPrice
-        trade.portfolio = portfolio
-        
-        portfolio.balance -= totalCost
-        
-        try coreDataStack.context.save()
-        objectWillChange.send()
+        try recordCoin(id: coinId, symbol: symbol, name: name, quantity: quantity, price: currentPrice, selling: false)
     }
-    
+
     func executeSell(coinId: String, symbol: String, name: String, quantity: Double, currentPrice: Double) throws {
-        // Get current holdings for this coin
-        let holdings = getCurrentHoldingsForCoin(coinId: coinId)
-        
-        // Check if we have enough (use a small epsilon for floating point comparison)
-        let epsilon = 0.000001
-        guard holdings >= (quantity - epsilon) else {
-            throw PaperTradingError.insufficientHoldings
-        }
-        
-        guard let portfolio = currentPortfolio else {
-            throw PaperTradingError.generalError
-        }
-        
-        let trade = CDTrade(context: coreDataStack.context)
+        try recordCoin(id: coinId, symbol: symbol, name: name, quantity: quantity, price: currentPrice, selling: true)
+    }
+
+    private func recordCoin(id: String, symbol: String, name: String, quantity: Double, price: Double, selling: Bool) throws {
+        let (portfolio, filled, newBalance) = try validate(id: id, type: .crypto, quantity: quantity, price: price, selling: selling)
+        let trade = CDTrade(context: context)
         trade.id = UUID()
-        trade.coinId = coinId
+        trade.coinId = id
         trade.coinSymbol = symbol
         trade.coinName = name
-        trade.quantity = -quantity  // Negative for sells
-        trade.purchasePrice = currentPrice
+        trade.quantity = filled
+        trade.purchasePrice = price
         trade.purchaseDate = Date()
-        trade.currentPrice = currentPrice
+        trade.currentPrice = price
         trade.portfolio = portfolio
-        
-        portfolio.balance += (currentPrice * quantity)
-        try coreDataStack.context.save()
-        objectWillChange.send()
+        portfolio.balance = newBalance
+        try saveTrade()
     }
 
-    // Helper method to get total holdings for a coin
-    private func getCurrentHoldingsForCoin(coinId: String) -> Double {
-        let fetchRequest: NSFetchRequest<CDTrade> = CDTrade.fetchRequest()
-        fetchRequest.predicate = NSPredicate(format: "coinId == %@", coinId)
-        
-        guard let trades = try? coreDataStack.context.fetch(fetchRequest) else {
-            return 0
-        }
-        
-        return trades.reduce(0.0) { total, trade in
-            total + trade.quantity
+    func mergeStocks(_ updates: [Stock]) {
+        let symbols = Set(updates.map(\.symbol))
+        stocks = stocks.filter { !symbols.contains($0.symbol) } + updates
+    }
+
+    func loadMissingStocks(_ symbols: Set<String>) async {
+        let missing = symbols.subtracting(stocks.map(\.symbol))
+        guard !missing.isEmpty else { return }
+        if let updates = try? await Finnhub.shared.fetchStocks(symbols: missing.sorted()), !Task.isCancelled {
+            mergeStocks(updates)
         }
     }
 
-    // Simple 24h portfolio change calculation
-    func portfolioChange() -> (amount: Double, percentage: Double)? {
-        let holdings = self.holdings
-        guard !holdings.isEmpty else { return nil }
-        
-        let totalChange = holdings.reduce(0.0) { $0 + $1.profitLoss }
-        let totalValue = holdings.reduce(0.0) { $0 + $1.totalValue }
-        let percentageChange = totalValue > 0 ? (totalChange / totalValue) * 100 : 0
-        
-        return (totalChange, percentageChange)
+    func loadHeldAssets() async {
+        let positions = holdings
+        if coins.isEmpty && positions.contains(where: { $0.type == .crypto }) { await fetchCryptoData() }
+        await loadMissingStocks(Set(positions.filter { $0.type == .stock }.map(\.symbol)))
     }
-    
-    func fetchStockData() async throws {
-        let symbols = Storage().commonStocks
-        let stocks = try await Finnhub.shared.fetchStocks(symbols: symbols)
-        await MainActor.run {
-            self.stocks = stocks
-            objectWillChange.send()  // <-- Explicitly notify observers
-        }
-    }
-    
+
     func fetchCryptoData() async {
         let crypto = Crypto.shared
         do {
@@ -166,57 +158,33 @@ class TradingEnvironment: ObservableObject {
     
     // Add computed property for filtered coins
     func filteredCoins(matching text: String) -> [Coin] {
-        if text.isEmpty {
-            return coins
-        }
-        return coins.filter { $0.name.lowercased().contains(text.lowercased()) }
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return coins.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
+            || $0.symbol.localizedCaseInsensitiveContains(query) }
     }
-    
+
     // Add coin lookup method
     func findCoin(byId id: String) -> Coin? {
         return coins.first { $0.id == id }
     }
     
     func resetPortfolio() throws {
-        let context = coreDataStack.context
         
-        // 1. Delete all trades
-        let tradeRequest = NSFetchRequest<NSFetchRequestResult>(entityName: "CDTrade")
-        let stockTradeRequest = NSFetchRequest<NSFetchRequestResult>(entityName: "StockTrade")
-        let portfolioRequest = NSFetchRequest<NSFetchRequestResult>(entityName: "CDPortfolio")
-        
-        let deletes = [
-            NSBatchDeleteRequest(fetchRequest: tradeRequest),
-            NSBatchDeleteRequest(fetchRequest: stockTradeRequest),
-            NSBatchDeleteRequest(fetchRequest: portfolioRequest)
-        ]
-        
-        // Execute batch deletes
-        try deletes.forEach { try context.execute($0) }
-        
-        // 2. Reset in-memory state (remove the direct holdings assignment)
-        self.currentPortfolio = nil
-        
-        // 3. Create new portfolio
-        let newPortfolio = CDPortfolio(context: context)
-        newPortfolio.balance = 100_000
-        try context.save()
-        
-        // 4. Update current portfolio reference
-        self.currentPortfolio = newPortfolio
-        
-        // 5. Notify observers
-        objectWillChange.send()
-        
-        // Refresh market data (optional)
-        Task {
-            await fetchCryptoData()
-            try? await fetchStockData() 
+        guard let portfolio = currentPortfolio else { throw PaperTradingError.generalError }
+        do {
+            try context.fetch(CDTrade.fetchRequest()).forEach(context.delete)
+            try context.fetch(StockTrade.fetchRequest()).forEach(context.delete)
+            portfolio.balance = 100_000
+            try saveTrade()
+        } catch {
+            context.rollback()
+            throw error
         }
     }
-    
+
     // Add dollar amount trading support
     func calculateQuantityFromAmount(dollars: Double, price: Double) -> Double {
+        guard price > 0, price.isFinite, dollars.isFinite else { return 0 }
         return dollars / price
     }
     
@@ -250,183 +218,80 @@ enum AssetType {
 }
 
 extension TradingEnvironment {
-    // Get combined holdings
     var holdings: [AssetHolding] {
-        let context = coreDataStack.context
-        
-        // Fetch both types of trades
-        let stockRequest: NSFetchRequest<StockTrade> = StockTrade.fetchRequest()
-        let cryptoRequest: NSFetchRequest<CDTrade> = CDTrade.fetchRequest()
-        
-        let stockTrades = (try? context.fetch(stockRequest)) ?? []
-        let cryptoTrades = (try? context.fetch(cryptoRequest)) ?? []
-        
-        // Convert to holdings
-        let stockHoldings = stockTrades.map { trade in
-            AssetHolding(
-                id: trade.symbol ?? "",
-                symbol: trade.symbol ?? "",
-                name: trade.name ?? "",
-                quantity: trade.quantity,
-                currentPrice: stocks.first { $0.symbol == trade.symbol }?.quote.currentPrice ?? trade.purchasePrice,
-                purchasePrice: trade.purchasePrice,
-                type: .stock
-            )
+        let stockLots = fetchStockTrades().reversed().compactMap { trade -> AssetHolding? in
+            guard let symbol = trade.symbol else { return nil }
+            return AssetHolding(id: symbol, symbol: symbol, name: trade.name ?? symbol,
+                                quantity: trade.quantity, currentPrice: trade.purchasePrice,
+                                purchasePrice: trade.purchasePrice, type: .stock)
         }
-        
-        let cryptoHoldings = cryptoTrades.map { trade in
-            AssetHolding(
-                id: trade.coinId ?? "",
-                symbol: trade.coinSymbol ?? "",
-                name: trade.coinName ?? "",
-                quantity: trade.quantity,
-                currentPrice: coins.first { $0.id == trade.coinId }?.current_price ?? trade.purchasePrice,
-                purchasePrice: trade.purchasePrice,
-                type: .crypto
-            )
+        let coinLots = fetchCryptoTrades().reversed().compactMap { trade -> AssetHolding? in
+            guard let id = trade.coinId else { return nil }
+            return AssetHolding(id: id, symbol: trade.coinSymbol ?? id, name: trade.coinName ?? id,
+                                quantity: trade.quantity, currentPrice: trade.purchasePrice,
+                                purchasePrice: trade.purchasePrice, type: .crypto)
         }
-        
-        return stockHoldings + cryptoHoldings
-    }
-    
-    private func getCryptoHoldings() -> [AssetHolding] {
-        let fetchRequest: NSFetchRequest<CDTrade> = CDTrade.fetchRequest()
-        fetchRequest.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
-            NSPredicate(format: "coinId != nil"),
-            NSPredicate(format: "coinId != ''")
-        ])
-        
-        let trades = (try? coreDataStack.context.fetch(fetchRequest)) ?? []
-        print("DEBUG: Found \(trades.count) crypto trades")
-        
-        return trades.compactMap { trade in
-            guard let coinId = trade.coinId,
-                  !coinId.isEmpty else { return nil }
-            
-            let currentPrice = dataManager.coins.first { $0.id == coinId }?.current_price ?? trade.currentPrice
-            
-            return AssetHolding(
-                id: coinId,
-                symbol: trade.coinSymbol ?? "",
-                name: trade.coinName ?? "",
-                quantity: trade.quantity,
-                currentPrice: currentPrice,
-                purchasePrice: trade.purchasePrice,
-                type: .crypto
-            )
-        }
+        return Self.positions(stockLots) { id in stocks.first { $0.symbol == id }?.quote.currentPrice }
+            + Self.positions(coinLots) { id in coins.first { $0.id == id }?.current_price }
     }
 
-    private func getStockHoldings() -> [AssetHolding] {
-        let fetchRequest: NSFetchRequest<StockTrade> = StockTrade.fetchRequest()
-        fetchRequest.predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
-            NSPredicate(format: "symbol != nil"),
-            NSPredicate(format: "symbol != ''")
-        ])
-        
-        let trades = (try? coreDataStack.context.fetch(fetchRequest)) ?? []
-        print("DEBUG: Found \(trades.count) stock trades")
-        
-        let holdings = trades.map { trade -> AssetHolding in
-            let symbol = trade.symbol ?? ""
-            let currentPrice = dataManager.stocks.first { $0.symbol == symbol }?.quote.currentPrice ?? trade.currentPrice
-            
-            return AssetHolding(
-                id: symbol,
-                symbol: symbol,
-                name: trade.name ?? "",
-                quantity: trade.quantity,
-                currentPrice: currentPrice,
-                purchasePrice: trade.purchasePrice,
-                type: .stock
-            )
-        }
-        
-        // Group holdings by symbol and combine quantities
-        return Dictionary(grouping: holdings, by: { $0.symbol })
-            .values
-            .map { holdings in
-                let totalQuantity = holdings.reduce(0) { $0 + $1.quantity }
-                let first = holdings[0]
-                return AssetHolding(
-                    id: first.id,
-                    symbol: first.symbol,
-                    name: first.name,
-                    quantity: totalQuantity,
-                    currentPrice: first.currentPrice,
-                    purchasePrice: first.purchasePrice,
-                    type: .stock
-                )
+    // Apply trades oldest first. A sale reduces units without changing the remaining average cost.
+    static func positions(_ trades: [AssetHolding], quote: (String) -> Double?) -> [AssetHolding] {
+        Dictionary(grouping: trades, by: \.id).compactMap { id, lots -> AssetHolding? in
+            guard let latest = lots.last else { return nil }
+            var units = 0.0
+            var average = 0.0
+            for lot in lots {
+                if lot.quantity > 0 {
+                    average = (average * units + lot.purchasePrice * lot.quantity) / (units + lot.quantity)
+                    units += lot.quantity
+                } else {
+                    let sold = closingAmount(-lot.quantity, available: units)
+                    units = max(0, units - sold)
+                }
             }
+            guard units > 0 else { return nil }
+            let price = quote(id) ?? 0
+            return AssetHolding(id: id, symbol: latest.symbol, name: latest.name, quantity: units,
+                                currentPrice: price > 0 ? price : latest.purchasePrice,
+                                purchasePrice: average, type: latest.type)
+        }.sorted { $0.symbol < $1.symbol }
     }
-}
 
-// Add after struct AssetHolding and AssetType declarations
-extension TradingEnvironment {
-    // MARK: - Stock Trading
     func executeStockTrade(symbol: String, name: String, quantity: Double, currentPrice: Double) throws {
-        let totalCost = currentPrice * quantity
-        
-        guard let portfolio = currentPortfolio,
-              portfolio.balance >= totalCost else {
-            throw PaperTradingError.insufficientBalance
-        }
-        
-        let trade = StockTrade(context: coreDataStack.context)
-        trade.id = UUID()
-        trade.symbol = symbol
-        trade.name = name
-        trade.quantity = quantity 
-        trade.purchasePrice = currentPrice
-        trade.purchaseDate = Date()
-        trade.currentPrice = currentPrice
-        trade.portfolio = portfolio
-        
-        portfolio.balance -= totalCost
-        try coreDataStack.context.save()
+        try recordStock(symbol: symbol, name: name, quantity: quantity, price: currentPrice, selling: false)
     }
-    
+
     func executeStockSell(symbol: String, name: String, quantity: Double, currentPrice: Double) throws {
-        let totalValue = currentPrice * quantity
-        
-        let fetchRequest: NSFetchRequest<StockTrade> = StockTrade.fetchRequest()
-        fetchRequest.predicate = NSPredicate(format: "symbol == %@", symbol)
-        
-        guard let trades = try? coreDataStack.context.fetch(fetchRequest),
-              let portfolio = currentPortfolio else {
-            throw PaperTradingError.generalError
-        }
-        
-        let totalHoldings = trades.reduce(0.0) { $0 + $1.quantity }
-        guard totalHoldings >= quantity else {
-            throw PaperTradingError.insufficientHoldings
-        }
-        
-        let trade = StockTrade(context: coreDataStack.context)
+        try recordStock(symbol: symbol, name: name, quantity: quantity, price: currentPrice, selling: true)
+    }
+
+    private func recordStock(symbol: String, name: String, quantity: Double, price: Double, selling: Bool) throws {
+        let (portfolio, filled, newBalance) = try validate(id: symbol, type: .stock, quantity: quantity, price: price, selling: selling)
+        let trade = StockTrade(context: context)
         trade.id = UUID()
         trade.symbol = symbol
         trade.name = name
-        trade.quantity = -quantity
-        trade.purchasePrice = currentPrice
+        trade.quantity = filled
+        trade.purchasePrice = price
         trade.purchaseDate = Date()
-        trade.currentPrice = currentPrice
+        trade.currentPrice = price
         trade.portfolio = portfolio
-        
-        portfolio.balance += totalValue
-        try coreDataStack.context.save()
+        portfolio.balance = newBalance
+        try saveTrade()
     }
-    
+
     // Public methods for fetching trades
     func fetchCryptoTrades() -> [CDTrade] {
         let fetchRequest: NSFetchRequest<CDTrade> = CDTrade.fetchRequest()
         fetchRequest.sortDescriptors = [NSSortDescriptor(keyPath: \CDTrade.purchaseDate, ascending: false)]
-        return (try? coreDataStack.context.fetch(fetchRequest)) ?? []
+        return (try? context.fetch(fetchRequest)) ?? []
     }
     
     func fetchStockTrades() -> [StockTrade] {
         let fetchRequest: NSFetchRequest<StockTrade> = StockTrade.fetchRequest()
         fetchRequest.sortDescriptors = [NSSortDescriptor(keyPath: \StockTrade.purchaseDate, ascending: false)]
-        return (try? coreDataStack.context.fetch(fetchRequest)) ?? []
+        return (try? context.fetch(fetchRequest)) ?? []
     }
 }
 

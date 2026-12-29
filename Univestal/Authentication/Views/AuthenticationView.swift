@@ -1,46 +1,24 @@
 import SwiftUI
 
 struct AuthenticationView: View {
-    @StateObject private var viewModel: AuthenticationViewModel
-    @EnvironmentObject private var authService: AuthenticationService
-    @EnvironmentObject private var sessionManager: SessionManager
-    
-    init() {
-        // Create temporary instances for initialization
-        let tempStorage = SecureStorage()
-        let tempSessionManager = SessionManager()
-        let tempAuthService = AuthenticationService(
-            storage: tempStorage,
-            sessionManager: tempSessionManager
-        )
-        
-        _viewModel = StateObject(wrappedValue: AuthenticationViewModel(
-            authService: tempAuthService,
-            sessionManager: tempSessionManager
-        ))
+    @StateObject private var model: AuthenticationViewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(service: AuthenticationService) {
+        _model = StateObject(wrappedValue: AuthenticationViewModel(service: service))
     }
-    
+
     var body: some View {
-        VStack {
-            switch viewModel.currentFlow {
+        Group {
+            switch model.currentFlow {
             case .welcome:
                 WelcomeView()
-                    .environmentObject(viewModel)
-            case .signup:
-                SignUpView()
-                    .environmentObject(viewModel)
-            case .login:
-                LoginView()
-                    .environmentObject(viewModel)
-            case .complete:
-                HomepageView()
+            case .signup, .login:
+                AccountForm(signingUp: model.currentFlow == .signup)
+                    .id(model.currentFlow)
             }
         }
-        .onAppear {
-            viewModel.updateDependencies(
-                authService: authService,
-                sessionManager: sessionManager
-            )
-        }
+        .environmentObject(model)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.currentFlow)
     }
 }

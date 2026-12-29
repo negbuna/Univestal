@@ -1,41 +1,60 @@
-//
-//  UnivestalUITests.swift
-//  UnivestalUITests
-//
-//  Created by Nathan Egbuna on 6/18/24.
-//
-
 import XCTest
 
 final class UnivestalUITests: XCTestCase {
-
-    override func setUpWithError() throws {
-        // Put setup code here. This method is called before the invocation of each test method in the class.
-
-        // In UI tests it is usually best to stop immediately when a failure occurs.
+    @MainActor
+    func testSignUpAndReturningUser() {
         continueAfterFailure = false
-
-        // In UI tests it’s important to set the initial state - such as interface orientation - required for your tests before they run. The setUp method is a good place to do this.
-    }
-
-    override func tearDownWithError() throws {
-        // Put teardown code here. This method is called after the invocation of each test method in the class.
-    }
-
-    func testExample() throws {
-        // UI tests must launch the application that they test.
         let app = XCUIApplication()
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
-
-        // Use XCTAssert and related functions to verify your tests produce the correct results.
+        let name = "test" + UUID().uuidString.prefix(8).lowercased()
+        let password = "Practice24"
+        XCTAssertTrue(app.buttons["Sign Up"].waitForExistence(timeout: 5))
+        capture("Welcome", app)
+        app.buttons["Sign Up"].tap()
+        let create = app.buttons["Create Account"]
+        XCTAssertTrue(create.waitForExistence(timeout: 3))
+        XCTAssertFalse(create.isEnabled)
+        enter(name, into: app.textFields["username"])
+        enter(password, into: app.secureTextFields["password"])
+        enter("Practice", into: app.secureTextFields["confirmation"])
+        XCTAssertFalse(create.isEnabled)
+        app.secureTextFields["confirmation"].typeText("24")
+        XCTAssertTrue(create.isEnabled)
+        capture("Valid account", app)
+        app.secureTextFields["confirmation"].typeText("\n")
+        let profile = app.tabBars.buttons["Me"]
+        XCTAssertTrue(profile.waitForExistence(timeout: 8))
+        profile.tap()
+        XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 3))
+        app.buttons["Settings"].tap()
+        app.buttons["Sign Out"].tap()
+        app.alerts.buttons["Sign Out"].tap()
+        XCTAssertTrue(app.buttons["Log In"].waitForExistence(timeout: 3))
+        app.buttons["Log In"].tap()
+        enter(name, into: app.textFields["username"])
+        enter(password + "\n", into: app.secureTextFields["password"])
+        XCTAssertTrue(profile.waitForExistence(timeout: 8))
+        profile.tap()
+        XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 3))
+        app.buttons["Settings"].tap()
+        app.buttons["Delete Account"].tap()
+        app.alerts.buttons["Delete Account"].tap()
+        XCTAssertTrue(app.buttons["Sign Up"].waitForExistence(timeout: 4))
     }
 
-    func testLaunchPerformance() throws {
-        if #available(macOS 10.15, iOS 13.0, tvOS 13.0, watchOS 7.0, *) {
-            // This measures how long it takes to launch your application.
-            measure(metrics: [XCTApplicationLaunchMetric()]) {
-                XCUIApplication().launch()
-            }
-        }
+    @MainActor
+    private func enter(_ text: String, into field: XCUIElement) {
+        XCTAssertTrue(field.waitForExistence(timeout: 3))
+        field.tap()
+        field.typeText(text)
+    }
+
+    @MainActor
+    private func capture(_ name: String, _ app: XCUIApplication) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

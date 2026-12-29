@@ -11,41 +11,23 @@ struct ArticleCard: View {
     let article: Article
     
     var body: some View {
-        GeometryReader { geometry in
-            VStack(alignment: .leading) {
-                // Upper half: Article image
-                if let imageUrl = article.imageUrl, let url = URL(string: imageUrl) {
-                    AsyncImage(url: url) { image in
-                        image
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                            .frame(width: geometry.size.width, height: 200)
-                            .clipShape(RoundedRectangle(cornerRadius: 16))
-                    } placeholder: {
-                        Rectangle()
-                            .fill(Color.gray.opacity(0.3))
-                            .frame(width: geometry.size.width, height: 200)
-                            .cornerRadius(16)
+        VStack(alignment: .leading, spacing: 10) {
+            if let raw = article.imageUrl, let url = URL(string: raw) {
+                Color.secondary.opacity(0.1)
+                    .aspectRatio(1.85, contentMode: .fit)
+                    .overlay {
+                        AsyncImage(url: url) { image in
+                            image.resizable().scaledToFill()
+                        } placeholder: { Image(systemName: "newspaper").foregroundStyle(.secondary) }
                     }
-                }
-                
-                // Lower half: Article details
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(article.source)
-                        .font(.headline)
-                        .foregroundColor(.gray)
-                    
-                    Text(article.title)
-                        .font(.title3)
-                        .fontWeight(.bold)
-                        .lineLimit(3)
-                }
-                .padding(.horizontal)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .accessibilityHidden(true)
             }
-            .frame(width: geometry.size.width)
-            .background(Color.clear)
+            Text(article.source).font(.headline).foregroundStyle(.secondary)
+            Text(article.title).font(.title3.bold()).fixedSize(horizontal: false, vertical: true)
         }
-        .frame(height: 300)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .multilineTextAlignment(.leading)
     }
 }
 

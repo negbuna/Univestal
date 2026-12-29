@@ -52,31 +52,26 @@ struct UnifiedTradeView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var environment: TradingEnvironment
     
+    private var tradePreview: (quantity: Double, total: Double)? {
+        let text = tradeMode == .quantity ? quantity : dollarAmount
+        let decimal = Locale.current.decimalSeparator ?? "."
+        let normalized = text.replacingOccurrences(of: decimal, with: ".")
+        guard let value = Double(normalized), value > 0, value.isFinite,
+              asset.currentPrice.isFinite, asset.currentPrice > 0 else { return nil }
+        let units = tradeMode == .quantity ? value : value / asset.currentPrice
+        let total = units * asset.currentPrice
+        guard units > 0, total.isFinite, total > 0 else { return nil }
+        return (units, total)
+    }
+
     private var isValidInput: Bool {
-        switch tradeMode {
-        case .quantity:
-            guard let qty = Double(quantity), qty > 0 else { return false }
-            return true
-        case .amount:
-            guard let amount = Double(dollarAmount), amount > 0 else { return false }
-            // Check if amount exceeds available balance for buys
-            if type == .buy && amount > environment.portfolioBalance {
-                return false
-            }
-            return true
+        guard let preview = tradePreview else { return false }
+        switch type {
+        case .buy: return TradingEnvironment.canFill(preview.total, available: environment.portfolioBalance)
+        case .sell: return TradingEnvironment.canFill(preview.quantity, available: getCurrentHolding() ?? 0)
         }
     }
-    
-    private var effectiveQuantity: Double {
-        switch tradeMode {
-        case .quantity:
-            return Double(quantity) ?? 0
-        case .amount:
-            let amount = Double(dollarAmount) ?? 0
-            return environment.calculateQuantityFromAmount(dollars: amount, price: asset.currentPrice)
-        }
-    }
-    
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -89,7 +84,7 @@ struct UnifiedTradeView: View {
                             HoldingSummaryView(
                                 asset: asset,
                                 currentHolding: currentHolding,
-                                sellingAmount: effectiveQuantity
+                                sellingAmount: tradePreview?.quantity ?? 0
                             )
                         }
                     }
@@ -104,26 +99,13 @@ struct UnifiedTradeView: View {
                         }
                         .pickerStyle(SegmentedPickerStyle())
                         
-                        if tradeMode == .quantity {
-                            TextField("Quantity", text: $quantity)
-                                .keyboardType(.decimalPad)
-                                .multilineTextAlignment(.center)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 200)
-                                .onChange(of: quantity) {
-                                    updatePreview()
-                                }
-                        } else {
-                            TextField("Amount in USD", text: $dollarAmount)
-                                .keyboardType(.decimalPad)
-                                .multilineTextAlignment(.center)
-                                .textFieldStyle(.roundedBorder)
-                                .frame(width: 200)
-                                .onChange(of: dollarAmount) {
-                                    updatePreview()
-                                }
-                        }
-                        
+                        TextField(tradeMode == .quantity ? "Quantity" : "Amount in USD",
+                                  text: tradeMode == .quantity ? $quantity : $dollarAmount)
+                            .keyboardType(.decimalPad)
+                            .multilineTextAlignment(.center)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: 240)
+
                         // Show preview of the trade
                         if let preview = tradePreview {
                             VStack(spacing: 4) {
@@ -142,6 +124,10 @@ struct UnifiedTradeView: View {
                             .fill(Color.secondary.opacity(0.1))
                     )
                     
+                    if tradePreview != nil && !isValidInput {
+                        Text(type == .buy ? "Not enough available cash." : "You don’t own that many units.")
+                            .foregroundStyle(.red).font(.callout)
+                    }
                     Button("Confirm \(type.title)") {
                         executeTrade()
                     }
@@ -181,29 +167,8 @@ struct UnifiedTradeView: View {
         }?.quantity
     }
     
-    @State private var tradePreview: (quantity: Double, total: Double)?
-    
-    private func updatePreview() {
-        switch tradeMode {
-        case .quantity:
-            guard let qty = Double(quantity), qty > 0 else {
-                tradePreview = nil
-                return
-            }
-            tradePreview = (qty, qty * asset.currentPrice)
-            
-        case .amount:
-            guard let amount = Double(dollarAmount), amount > 0 else {
-                tradePreview = nil
-                return
-            }
-            let qty = environment.calculateQuantityFromAmount(dollars: amount, price: asset.currentPrice)
-            tradePreview = (qty, amount)
-        }
-    }
-    
     private func executeTrade() {
-        guard let preview = tradePreview else { return }
+        guard isValidInput, let preview = tradePreview else { return }
         alertType = nil
         
         do {
